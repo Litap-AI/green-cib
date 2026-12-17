@@ -1,10 +1,14 @@
 [package]
 name = "cib-cropper"
-version.workspace = true
-edition.workspace = true
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+# Enable real DocLayout-YOLO-Nano INT8 ONNX inference
+onnx = ["dep:ort"]
 
 [dependencies]
-ort.workspace = true
-image.workspace = true
-ndarray.workspace = true
-anyhow.workspace = true
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ort = { version = "2.0.0-rc.9", optional = true }
