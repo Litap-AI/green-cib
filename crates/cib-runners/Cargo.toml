@@ -1,0 +1,14 @@
+[package]
+name = "cib-runners"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ort.workspace = true
+oar-ocr.workspace = true
+candle-core.workspace = true
+candle-nn.workspace = true
+candle-transformers.workspace = true
+llama-cpp-2.workspace = true
+image.workspace = true
+anyhow.workspace = true

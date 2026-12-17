@@ -1,0 +1,21 @@
+[package]
+name = "cib-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cib-schema = { path = "../cib-schema" }
+cib-telemetry = { path = "../cib-telemetry" }
+cib-cropper = { path = "../cib-cropper" }
+cib-runners = { path = "../cib-runners" }
+rkyv.workspace = true
+memmap2.workspace = true
+postcard.workspace = true
+arrow.workspace = true
+parquet.workspace = true
+rayon.workspace = true
+unicode-normalization.workspace = true
+triple_accel.workspace = true
+regex.workspace = true
+anyhow.workspace = true
+clap.workspace = true

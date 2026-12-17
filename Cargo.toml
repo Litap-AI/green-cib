@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cib-schema",
+    "crates/cib-telemetry",
+    "crates/cib-cropper",
+    "crates/cib-runners",
+    "crates/cib-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+rkyv = { version = "0.8", features = ["bytecheck"] }
+memmap2 = "0.9"
+postcard = { version = "1.1", features = ["alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+arrow = "54"
+parquet = "54"
+ort = { version = "2.0.0-rc.15", features = ["coreml"] }
+oar-ocr = { version = "0.11", features = ["auto-download"] }
+candle-core = { version = "0.8", features = ["metal"] }
+candle-nn = { version = "0.8", features = ["metal"] }
+candle-transformers = { version = "0.8", features = ["metal"] }
+llama-cpp-2 = { version = "0.1", features = ["metal"] }
+rayon = "1.10"
+image = "0.25"
+ndarray = "0.16"
+unicode-normalization = "0.1"
+triple_accel = "0.4"
+regex = "1.11"
+sysinfo = "0.33"
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

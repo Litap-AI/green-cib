@@ -1,0 +1,10 @@
+[package]
+name = "cib-telemetry"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cib-schema = { path = "../cib-schema" }
+sysinfo.workspace = true
+anyhow.workspace = true
+regex.workspace = true

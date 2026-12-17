@@ -1,0 +1,10 @@
+[package]
+name = "cib-cropper"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ort.workspace = true
+image.workspace = true
+ndarray.workspace = true
+anyhow.workspace = true
