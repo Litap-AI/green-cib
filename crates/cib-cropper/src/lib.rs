@@ -88,6 +88,7 @@ impl DocLayoutYoloCropper {
     fn detect_board_roi(&self, img: &DynamicImage) -> Result<Option<BoundingBox>> {
         #[cfg(feature = "onnx")]
         {
+            use ort::environment::Environment;
             use ort::session::Session;
             use ort::value::Tensor;
 
@@ -111,7 +112,11 @@ impl DocLayoutYoloCropper {
                 }
             }
 
-            let mut session = Session::builder()?
+            let env = Environment::builder()
+                .with_name("green_cib_cropper")
+                .build()?;
+
+            let mut session = Session::builder(&env)?
                 .commit_from_file(&self.weights_path)
                 .with_context(|| {
                     format!("Failed loading ONNX model at {:?}", self.weights_path)
