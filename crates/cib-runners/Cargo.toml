@@ -9,6 +9,8 @@ default = []
 onnx = ["dep:ort"]
 # Enable Candle Metal backend for TrOCR
 candle = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
+# Enable llama-cpp-2 Metal backend for GGUF VLM runners
+vlm = ["dep:llama-cpp-2"]
 
 [dependencies]
 anyhow = "1"
@@ -17,3 +19,4 @@ ort = { version = "2.0.0-rc.9", optional = true }
 candle-core = { version = "0.8", optional = true }
 candle-nn = { version = "0.8", optional = true }
 candle-transformers = { version = "0.8", optional = true }
+llama-cpp-2 = { version = "0.1", optional = true, features = ["metal"] }

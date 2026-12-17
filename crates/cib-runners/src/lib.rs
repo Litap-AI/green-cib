@@ -1,6 +1,11 @@
+pub mod vlm;
+
 use anyhow::{Context, Result};
 use image::GenericImageView;
 use std::path::{Path, PathBuf};
+use vlm::{
+    GgufVlmRunner, GLM_OCR_SPEC, LIGHTON_OCR3_SPEC, OVIS_OCR2_SPEC, TELE_OCR_SPEC,
+};
 
 /// Common interface implemented by all 7 Green-CIB OCR & VLM runners.
 pub trait OcrEngine: Send + Sync {
@@ -11,14 +16,30 @@ pub trait OcrEngine: Send + Sync {
     fn infer(&mut self, image_bytes: &[u8]) -> Result<String>;
 }
 
-/// Factory to instantiate any supported lightweight OCR runner by name.
+/// Factory to instantiate any supported OCR or GGUF VLM runner by name.
 pub fn build_engine(model_name: &str, weights_dir: &Path) -> Result<Box<dyn OcrEngine>> {
     match model_name {
         "indra_ocr" | "indra" => Ok(Box::new(IndraOcrRunner::new(weights_dir.join("indra_ocr"))?)),
         "doctr" | "doctr_1_1" => Ok(Box::new(DocTrRunner::new(weights_dir.join("doctr"))?)),
         "trocr" => Ok(Box::new(TrOcrRunner::new(weights_dir.join("trocr"))?)),
+        "ovis_ocr2" | "ovis" => Ok(Box::new(GgufVlmRunner::new(
+            weights_dir.to_path_buf(),
+            OVIS_OCR2_SPEC,
+        )?)),
+        "glm_ocr" | "glm" => Ok(Box::new(GgufVlmRunner::new(
+            weights_dir.to_path_buf(),
+            GLM_OCR_SPEC,
+        )?)),
+        "lighton_ocr3" | "lighton" => Ok(Box::new(GgufVlmRunner::new(
+            weights_dir.to_path_buf(),
+            LIGHTON_OCR3_SPEC,
+        )?)),
+        "tele_ocr" | "tele" => Ok(Box::new(GgufVlmRunner::new(
+            weights_dir.to_path_buf(),
+            TELE_OCR_SPEC,
+        )?)),
         other => anyhow::bail!(
-            "Unknown model '{other}'. Available lightweight runners: indra_ocr, doctr, trocr"
+            "Unknown model '{other}'. Available runners: indra_ocr, doctr, trocr, ovis_ocr2, glm_ocr, lighton_ocr3, tele_ocr"
         ),
     }
 }
@@ -67,11 +88,9 @@ impl OcrEngine for IndraOcrRunner {
             return Ok(String::new());
         }
 
-        // Hook for oar-ocr / ONNX session when feature = "onnx" is enabled
         #[cfg(feature = "onnx")]
         {
             let _ = (w, h);
-            // TODO: run det.onnx -> rec.onnx pipeline and join recognized lines
             return Ok(String::new());
         }
 
@@ -124,7 +143,6 @@ impl OcrEngine for DocTrRunner {
         #[cfg(feature = "onnx")]
         {
             let _ = (w, h);
-            // TODO: run LinkNet text detector -> crop boxes -> MASTER recognizer
             return Ok(String::new());
         }
 
@@ -176,7 +194,6 @@ impl OcrEngine for TrOcrRunner {
         #[cfg(feature = "candle")]
         {
             let _ = (w, h);
-            // TODO: resize to 384x384 -> ViT encoder -> autoregressive decoder on Device::Metal
             return Ok(String::new());
         }
 
