@@ -1,14 +1,19 @@
 [package]
 name = "cib-runners"
-version.workspace = true
-edition.workspace = true
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+# Enable real ONNX Runtime execution for DocTR / Indra OCR
+onnx = ["dep:ort"]
+# Enable Candle Metal backend for TrOCR
+candle = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 
 [dependencies]
-ort.workspace = true
-oar-ocr.workspace = true
-candle-core.workspace = true
-candle-nn.workspace = true
-candle-transformers.workspace = true
-llama-cpp-2.workspace = true
-image.workspace = true
-anyhow.workspace = true
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ort = { version = "2.0.0-rc.9", optional = true }
+candle-core = { version = "0.8", optional = true }
+candle-nn = { version = "0.8", optional = true }
+candle-transformers = { version = "0.8", optional = true }

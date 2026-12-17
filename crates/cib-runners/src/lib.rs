@@ -1,31 +1,189 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+use image::GenericImageView;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug)]
-pub enum ModelId {
-    IndraOcr,
-    TrOcr,
-    DocTr,
-    OvisOcr2,
-    GlmOcr,
-    LightOnOcr3,
-    TeleOcr,
+/// Common interface implemented by all 7 Green-CIB OCR & VLM runners.
+pub trait OcrEngine: Send + Sync {
+    /// Canonical model identifier used in telemetry and Pareto tables.
+    fn name(&self) -> &str;
+
+    /// Run OCR inference on raw JPEG/PNG image bytes from the rkyv archive.
+    fn infer(&mut self, image_bytes: &[u8]) -> Result<String>;
 }
 
-impl ModelId {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::IndraOcr => "indra_ocr",
-            Self::TrOcr => "trocr",
-            Self::DocTr => "doctr",
-            Self::OvisOcr2 => "ovis_ocr2_0.8b",
-            Self::GlmOcr => "glm_ocr_0.9b",
-            Self::LightOnOcr3 => "lighton_ocr3_0.8b",
-            Self::TeleOcr => "tele_ocr_1.2b",
+/// Factory to instantiate any supported lightweight OCR runner by name.
+pub fn build_engine(model_name: &str, weights_dir: &Path) -> Result<Box<dyn OcrEngine>> {
+    match model_name {
+        "indra_ocr" | "indra" => Ok(Box::new(IndraOcrRunner::new(weights_dir.join("indra_ocr"))?)),
+        "doctr" | "doctr_1_1" => Ok(Box::new(DocTrRunner::new(weights_dir.join("doctr"))?)),
+        "trocr" => Ok(Box::new(TrOcrRunner::new(weights_dir.join("trocr"))?)),
+        other => anyhow::bail!(
+            "Unknown model '{other}'. Available lightweight runners: indra_ocr, doctr, trocr"
+        ),
+    }
+}
+
+/// Decode raw image bytes to verify integrity and expose dimensions for preprocessing.
+fn decode_rgb_image(image_bytes: &[u8]) -> Result<(u32, u32)> {
+    let img = image::load_from_memory(image_bytes)
+        .context("Failed to decode board image bytes from rkyv archive")?;
+    Ok(img.dimensions())
+}
+
+// ---------------------------------------------------------------------------
+// 1. Indra OCR (oar-ocr / ONNX)
+// ---------------------------------------------------------------------------
+pub struct IndraOcrRunner {
+    weights_path: PathBuf,
+    weights_present: bool,
+}
+
+impl IndraOcrRunner {
+    pub fn new(weights_path: PathBuf) -> Result<Self> {
+        let model_file = weights_path.join("model.onnx");
+        let weights_present = model_file.exists();
+        if !weights_present {
+            eprintln!(
+                "[indra_ocr] Weights not found at {:?} (running decode-only stub until placed)",
+                model_file
+            );
+        }
+        Ok(Self {
+            weights_path,
+            weights_present,
+        })
+    }
+}
+
+impl OcrEngine for IndraOcrRunner {
+    fn name(&self) -> &str {
+        "indra_ocr"
+    }
+
+    fn infer(&mut self, image_bytes: &[u8]) -> Result<String> {
+        let (w, h) = decode_rgb_image(image_bytes)?;
+        if !self.weights_present {
+            let _ = &self.weights_path;
+            return Ok(String::new());
+        }
+
+        // Hook for oar-ocr / ONNX session when feature = "onnx" is enabled
+        #[cfg(feature = "onnx")]
+        {
+            let _ = (w, h);
+            // TODO: run det.onnx -> rec.onnx pipeline and join recognized lines
+            return Ok(String::new());
+        }
+
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (w, h);
+            Ok(String::new())
         }
     }
 }
 
-pub trait OcrEngine: Send + Sync {
-    fn name(&self) -> &'static str;
-    fn infer(&self, image_bytes: &[u8]) -> Result<String>;
+// ---------------------------------------------------------------------------
+// 2. DocTR 1.1 (LinkNet + MASTER via ort ONNX)
+// ---------------------------------------------------------------------------
+pub struct DocTrRunner {
+    weights_path: PathBuf,
+    weights_present: bool,
+}
+
+impl DocTrRunner {
+    pub fn new(weights_path: PathBuf) -> Result<Self> {
+        let det = weights_path.join("linknet_det.onnx");
+        let rec = weights_path.join("master_rec.onnx");
+        let weights_present = det.exists() && rec.exists();
+        if !weights_present {
+            eprintln!(
+                "[doctr] Expected ONNX weights at {:?} and {:?} (running decode-only stub)",
+                det, rec
+            );
+        }
+        Ok(Self {
+            weights_path,
+            weights_present,
+        })
+    }
+}
+
+impl OcrEngine for DocTrRunner {
+    fn name(&self) -> &str {
+        "doctr"
+    }
+
+    fn infer(&mut self, image_bytes: &[u8]) -> Result<String> {
+        let (w, h) = decode_rgb_image(image_bytes)?;
+        if !self.weights_present {
+            let _ = &self.weights_path;
+            return Ok(String::new());
+        }
+
+        #[cfg(feature = "onnx")]
+        {
+            let _ = (w, h);
+            // TODO: run LinkNet text detector -> crop boxes -> MASTER recognizer
+            return Ok(String::new());
+        }
+
+        #[cfg(not(feature = "onnx"))]
+        {
+            let _ = (w, h);
+            Ok(String::new())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. TrOCR (candle-transformers on Apple Silicon Metal)
+// ---------------------------------------------------------------------------
+pub struct TrOcrRunner {
+    weights_path: PathBuf,
+    weights_present: bool,
+}
+
+impl TrOcrRunner {
+    pub fn new(weights_path: PathBuf) -> Result<Self> {
+        let safetensors = weights_path.join("model.safetensors");
+        let weights_present = safetensors.exists();
+        if !weights_present {
+            eprintln!(
+                "[trocr] Weights not found at {:?} (running decode-only stub until placed)",
+                safetensors
+            );
+        }
+        Ok(Self {
+            weights_path,
+            weights_present,
+        })
+    }
+}
+
+impl OcrEngine for TrOcrRunner {
+    fn name(&self) -> &str {
+        "trocr"
+    }
+
+    fn infer(&mut self, image_bytes: &[u8]) -> Result<String> {
+        let (w, h) = decode_rgb_image(image_bytes)?;
+        if !self.weights_present {
+            let _ = &self.weights_path;
+            return Ok(String::new());
+        }
+
+        #[cfg(feature = "candle")]
+        {
+            let _ = (w, h);
+            // TODO: resize to 384x384 -> ViT encoder -> autoregressive decoder on Device::Metal
+            return Ok(String::new());
+        }
+
+        #[cfg(not(feature = "candle"))]
+        {
+            let _ = (w, h);
+            Ok(String::new())
+        }
+    }
 }

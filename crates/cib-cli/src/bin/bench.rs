@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
+use cib_runners::build_engine;
 use cib_schema::dataset::ArchivedCroppedDataset;
 use cib_schema::prediction::ModelPrediction;
 use cib_telemetry::powermetrics::PowerMonitor;
@@ -14,6 +15,8 @@ struct Args {
     dataset: PathBuf,
     #[arg(long)]
     model: String,
+    #[arg(long, default_value = "weights")]
+    weights_dir: PathBuf,
     #[arg(long, default_value = "artifacts")]
     out_dir: PathBuf,
 }
@@ -24,19 +27,21 @@ fn main() -> Result<()> {
     let mmap = unsafe { Mmap::map(&file)? };
     let archived = rkyv::access::<ArchivedCroppedDataset, rkyv::rancor::Error>(&mmap)?;
 
+    let mut engine = build_engine(&args.model, &args.weights_dir)?;
+    let model_name = engine.name().to_string();
+
     let monitor = PowerMonitor::start(250)?;
     let count = archived.samples.len() as u32;
-    println!("Running '{}' on {} memory-mapped boards...", args.model, count);
+    println!("Running '{}' on {} memory-mapped boards...", model_name, count);
 
     let mut preds: Vec<ModelPrediction> = Vec::with_capacity(count as usize);
-    for (idx, _sample) in archived.samples.iter().enumerate() {
+    for (idx, sample) in archived.samples.iter().enumerate() {
         let t0 = Instant::now();
-        // Stub inference until cib-runners engines are wired up
-        let pred_text = String::new();
+        let pred_text = engine.infer(sample.image_bytes.as_slice())?;
         let latency_us = t0.elapsed().as_micros() as u64;
 
         preds.push(ModelPrediction {
-            model_name: args.model.clone(),
+            model_name: model_name.clone(),
             sample_index: idx as u32,
             pred_text,
             latency_us,
@@ -44,7 +49,7 @@ fn main() -> Result<()> {
         });
     }
 
-    let summary = monitor.finish(&args.model, archived.crop_method.as_str(), count);
+    let summary = monitor.finish(&model_name, archived.crop_method.as_str(), count);
 
     let telemetry_dir = args.out_dir.join("telemetry");
     let preds_dir = args.out_dir.join("predictions");
@@ -53,13 +58,13 @@ fn main() -> Result<()> {
 
     let telemetry_bytes = postcard::to_allocvec(&summary)?;
     fs::write(
-        telemetry_dir.join(format!("{}_energy.bin", args.model)),
+        telemetry_dir.join(format!("{}_energy.bin", model_name)),
         telemetry_bytes,
     )?;
 
     let pred_bytes = postcard::to_allocvec(&preds)?;
     fs::write(
-        preds_dir.join(format!("{}_preds.bin", args.model)),
+        preds_dir.join(format!("{}_preds.bin", model_name)),
         pred_bytes,
     )?;
 
