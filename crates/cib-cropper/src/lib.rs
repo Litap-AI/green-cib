@@ -113,7 +113,7 @@ impl DocLayoutYoloCropper {
 
             let env = ort::init()
                 .with_name("green_cib_cropper")
-                .commit()?;
+                .build()?;
 
             let mut session = Session::builder(&env)?
                 .commit_from_file(&self.weights_path)
