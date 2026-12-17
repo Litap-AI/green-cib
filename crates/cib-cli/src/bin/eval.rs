@@ -4,7 +4,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use clap::Parser;
 use cib_schema::dataset::CroppedDataset;
-use cib_schema::prediction::PredictionRecord;
+use cib_schema::prediction::{EnergyRunSummary, ModelPrediction};
 use parquet::arrow::ArrowWriter;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -19,9 +19,6 @@ struct Args {
     artifacts_dir: PathBuf,
     #[arg(long, default_value = "artifacts/green_cib_pareto.parquet")]
     output: PathBuf,
-    /// India CEA grid factor default: ~0.708 kg CO2e / kWh -> 0.0001967 mg CO2e / mJ
-    #[arg(long, default_value_t = 0.0001967)]
-    co2_mg_per_mj: f64,
 }
 
 fn levenshtein(a: &str, b: &str) -> usize {
@@ -91,11 +88,21 @@ fn main() -> Result<()> {
         rkyv::from_bytes::<CroppedDataset, rkyv::rancor::Error>(&raw_bytes)
             .map_err(|e| anyhow::anyhow!("rkyv decode error: {e}"))?;
 
-    let gt_map: HashMap<String, &str> = dataset
-        .samples
-        .iter()
-        .map(|s| (s.id.clone(), s.gt_full_text.as_str()))
-        .collect();
+    let mut energy_map: HashMap<String, EnergyRunSummary> = HashMap::new();
+    let mut pred_files: Vec<PathBuf> = Vec::new();
+
+    for entry in fs::read_dir(&args.artifacts_dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("bin") {
+            continue;
+        }
+        let data = fs::read(&path)?;
+        if let Ok(summary) = postcard::from_bytes::<EnergyRunSummary>(&data) {
+            energy_map.insert(summary.model_name.clone(), summary);
+        } else {
+            pred_files.push(path);
+        }
+    }
 
     let mut models = Vec::new();
     let mut boards = Vec::new();
@@ -103,21 +110,12 @@ fn main() -> Result<()> {
     let mut avg_neir = Vec::new();
     let mut avg_latency_ms = Vec::new();
     let mut avg_mj_per_board = Vec::new();
-    let mut gco2_per_board = Vec::new();
+    let mut gco2e_india = Vec::new();
+    let mut gco2e_global = Vec::new();
 
-    for entry in fs::read_dir(&args.artifacts_dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("bin") {
-            continue;
-        }
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown")
-            .to_string();
-
+    for path in pred_files {
         let data = fs::read(&path)?;
-        let preds: Vec<PredictionRecord> = match postcard::from_bytes(&data) {
+        let preds: Vec<ModelPrediction> = match postcard::from_bytes(&data) {
             Ok(v) => v,
             Err(_) => continue,
         };
@@ -125,18 +123,17 @@ fn main() -> Result<()> {
             continue;
         }
 
+        let model_name = preds[0].model_name.clone();
         let mut cer_sum = 0.0;
         let mut neir_sum = 0.0;
-        let mut lat_sum = 0.0;
-        let mut mj_sum = 0.0;
+        let mut lat_ms_sum = 0.0;
         let mut count = 0u64;
 
         for p in &preds {
-            if let Some(gt) = gt_map.get(&p.id) {
-                cer_sum += compute_cer(gt, &p.text);
-                neir_sum += compute_neir(gt, &p.text);
-                lat_sum += p.latency_ms;
-                mj_sum += p.energy_mj;
+            if let Some(sample) = dataset.samples.get(p.sample_index as usize) {
+                cer_sum += compute_cer(&sample.gt_full_text, &p.pred_text);
+                neir_sum += compute_neir(&sample.gt_full_text, &p.pred_text);
+                lat_ms_sum += p.latency_us as f64 / 1000.0;
                 count += 1;
             }
         }
@@ -144,26 +141,30 @@ fn main() -> Result<()> {
         if count == 0 {
             continue;
         }
+
         let n = count as f64;
-        let mj = mj_sum / n;
-        let gco2 = (mj * args.co2_mg_per_mj) / 1000.0;
+        let (mj, india, global) = energy_map
+            .get(&model_name)
+            .map(|e| (e.mj_per_board, e.gco2e_india, e.gco2e_global))
+            .unwrap_or((0.0, 0.0, 0.0));
 
         println!(
-            "{stem:18} | boards={count:3} | CER={:.4} | NEIR={:.4} | lat={:.1} ms | energy={:.1} mJ | {:.6} gCO2e",
+            "{model_name:18} | boards={count:3} | CER={:.4} | NEIR={:.4} | lat={:.1} ms | energy={:.1} mJ | India={:.6} gCO2e",
             cer_sum / n,
             neir_sum / n,
-            lat_sum / n,
+            lat_ms_sum / n,
             mj,
-            gco2
+            india
         );
 
-        models.push(stem);
+        models.push(model_name);
         boards.push(count);
         avg_cer.push(cer_sum / n);
         avg_neir.push(neir_sum / n);
-        avg_latency_ms.push(lat_sum / n);
+        avg_latency_ms.push(lat_ms_sum / n);
         avg_mj_per_board.push(mj);
-        gco2_per_board.push(gco2);
+        gco2e_india.push(india);
+        gco2e_global.push(global);
     }
 
     if models.is_empty() {
@@ -177,7 +178,8 @@ fn main() -> Result<()> {
         Field::new("avg_neir", DataType::Float64, false),
         Field::new("avg_latency_ms", DataType::Float64, false),
         Field::new("avg_mj_per_board", DataType::Float64, false),
-        Field::new("gco2_per_board", DataType::Float64, false),
+        Field::new("gco2e_india", DataType::Float64, false),
+        Field::new("gco2e_global", DataType::Float64, false),
     ]));
 
     let batch = RecordBatch::try_new(
@@ -189,7 +191,8 @@ fn main() -> Result<()> {
             Arc::new(Float64Array::from(avg_neir)),
             Arc::new(Float64Array::from(avg_latency_ms)),
             Arc::new(Float64Array::from(avg_mj_per_board)),
-            Arc::new(Float64Array::from(gco2_per_board)),
+            Arc::new(Float64Array::from(gco2e_india)),
+            Arc::new(Float64Array::from(gco2e_global)),
         ],
     )?;
 
