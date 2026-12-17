@@ -17,7 +17,7 @@ struct Args {
     dataset: PathBuf,
     #[arg(long, default_value = "artifacts")]
     artifacts_dir: PathBuf,
-    #[arg(long, default_value = "artifacts/green_cib_pareto.parquet")]
+    #[arg(long, default_value = "artifacts/tables/green_cib_pareto.parquet")]
     output: PathBuf,
 }
 
@@ -89,21 +89,21 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!("rkyv decode error: {e}"))?;
 
     let mut energy_map: HashMap<String, EnergyRunSummary> = HashMap::new();
-    let mut pred_files: Vec<PathBuf> = Vec::new();
-
-    for entry in fs::read_dir(&args.artifacts_dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("bin") {
-            continue;
-        }
-        let data = fs::read(&path)?;
-        if let Ok(summary) = postcard::from_bytes::<EnergyRunSummary>(&data) {
-            energy_map.insert(summary.model_name.clone(), summary);
-        } else {
-            pred_files.push(path);
+    let telemetry_dir = args.artifacts_dir.join("telemetry");
+    if telemetry_dir.exists() {
+        for entry in fs::read_dir(&telemetry_dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("bin") {
+                continue;
+            }
+            let data = fs::read(&path)?;
+            if let Ok(summary) = postcard::from_bytes::<EnergyRunSummary>(&data) {
+                energy_map.insert(summary.model_name.clone(), summary);
+            }
         }
     }
 
+    let preds_dir = args.artifacts_dir.join("predictions");
     let mut models = Vec::new();
     let mut boards = Vec::new();
     let mut avg_cer = Vec::new();
@@ -113,62 +113,68 @@ fn main() -> Result<()> {
     let mut gco2e_india = Vec::new();
     let mut gco2e_global = Vec::new();
 
-    for path in pred_files {
-        let data = fs::read(&path)?;
-        let preds: Vec<ModelPrediction> = match postcard::from_bytes(&data) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if preds.is_empty() {
-            continue;
-        }
-
-        let model_name = preds[0].model_name.clone();
-        let mut cer_sum = 0.0;
-        let mut neir_sum = 0.0;
-        let mut lat_ms_sum = 0.0;
-        let mut count = 0u64;
-
-        for p in &preds {
-            if let Some(sample) = dataset.samples.get(p.sample_index as usize) {
-                cer_sum += compute_cer(&sample.gt_full_text, &p.pred_text);
-                neir_sum += compute_neir(&sample.gt_full_text, &p.pred_text);
-                lat_ms_sum += p.latency_us as f64 / 1000.0;
-                count += 1;
+    if preds_dir.exists() {
+        for entry in fs::read_dir(&preds_dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("bin") {
+                continue;
             }
+            let data = fs::read(&path)?;
+            let preds: Vec<ModelPrediction> = match postcard::from_bytes(&data) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if preds.is_empty() {
+                continue;
+            }
+
+            let model_name = preds[0].model_name.clone();
+            let mut cer_sum = 0.0;
+            let mut neir_sum = 0.0;
+            let mut lat_ms_sum = 0.0;
+            let mut count = 0u64;
+
+            for p in &preds {
+                if let Some(sample) = dataset.samples.get(p.sample_index as usize) {
+                    cer_sum += compute_cer(&sample.gt_full_text, &p.pred_text);
+                    neir_sum += compute_neir(&sample.gt_full_text, &p.pred_text);
+                    lat_ms_sum += p.latency_us as f64 / 1000.0;
+                    count += 1;
+                }
+            }
+
+            if count == 0 {
+                continue;
+            }
+
+            let n = count as f64;
+            let (mj, india, global) = energy_map
+                .get(&model_name)
+                .map(|e| (e.mj_per_board, e.gco2e_india, e.gco2e_global))
+                .unwrap_or((0.0, 0.0, 0.0));
+
+            println!(
+                "{model_name:18} | boards={count:3} | CER={:.4} | NEIR={:.4} | lat={:.3} ms | energy={:.1} mJ | India={:.6} gCO2e",
+                cer_sum / n,
+                neir_sum / n,
+                lat_ms_sum / n,
+                mj,
+                india
+            );
+
+            models.push(model_name);
+            boards.push(count);
+            avg_cer.push(cer_sum / n);
+            avg_neir.push(neir_sum / n);
+            avg_latency_ms.push(lat_ms_sum / n);
+            avg_mj_per_board.push(mj);
+            gco2e_india.push(india);
+            gco2e_global.push(global);
         }
-
-        if count == 0 {
-            continue;
-        }
-
-        let n = count as f64;
-        let (mj, india, global) = energy_map
-            .get(&model_name)
-            .map(|e| (e.mj_per_board, e.gco2e_india, e.gco2e_global))
-            .unwrap_or((0.0, 0.0, 0.0));
-
-        println!(
-            "{model_name:18} | boards={count:3} | CER={:.4} | NEIR={:.4} | lat={:.1} ms | energy={:.1} mJ | India={:.6} gCO2e",
-            cer_sum / n,
-            neir_sum / n,
-            lat_ms_sum / n,
-            mj,
-            india
-        );
-
-        models.push(model_name);
-        boards.push(count);
-        avg_cer.push(cer_sum / n);
-        avg_neir.push(neir_sum / n);
-        avg_latency_ms.push(lat_ms_sum / n);
-        avg_mj_per_board.push(mj);
-        gco2e_india.push(india);
-        gco2e_global.push(global);
     }
 
     if models.is_empty() {
-        anyhow::bail!("No valid prediction .bin files found in {:?}", args.artifacts_dir);
+        anyhow::bail!("No valid prediction .bin files found in {:?}", preds_dir);
     }
 
     let schema = Arc::new(Schema::new(vec![
