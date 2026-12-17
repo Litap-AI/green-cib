@@ -1,5 +1,41 @@
-/target
-/weights
-/data
-/artifacts
+# Rust build artifacts
+target/
+**/*.rs.bk
+*.rlib
+*.dylib
+*.so
+
+# macOS system files
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Editor / IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Large datasets, raw images & packed zero-copy archives
+data/raw_parquet/
+data/raw_images/
+data/packed/
+*.rkyv
+
+# Model weights (ONNX, safetensors, GGUF)
+weights/
+*.onnx
+*.safetensors
+*.gguf
+*.bin
+
+# Per-run binary predictions & raw telemetry (keep summary tables!)
+artifacts/predictions/
+artifacts/telemetry/
+!artifacts/tables/
+!artifacts/tables/*.parquet
+
+# Local environment / secrets
+.env
+*.local
