@@ -8,7 +8,8 @@ use cib_schema::dataset::{BoardSample, CroppedDataset};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 struct Args {
@@ -20,8 +21,22 @@ struct Args {
     output: PathBuf,
     #[arg(long, default_value = "doclayout_yolo")]
     crop_method: String,
-    #[arg(long, default_value_t = 0.5)]
+    #[arg(long, default_value_t = 0.05)]
     sample_ratio: f64,
+    /// Download missing sampled images directly from Hugging Face over HTTPS
+    #[arg(long, default_value_t = true)]
+    fetch_missing: bool,
+}
+
+struct PendingSample {
+    id: String,
+    scheme: String,
+    lang: String,
+    gt_full_text: String,
+    gt_header_text: String,
+    gt_body_text: String,
+    embedded_bytes: Option<Vec<u8>>,
+    hf_path: Option<String>,
 }
 
 fn parse_crop_mode(s: &str) -> CropMode {
@@ -89,6 +104,57 @@ fn get_image_bytes_and_path(col: &dyn Array, row: usize) -> (Option<Vec<u8>>, Op
     (get_bytes(col, row), None)
 }
 
+/// Converts `hf://datasets/<org>/<repo>@<rev>/<rel_path>` into
+/// `(local_relative_path, https_resolve_url)`
+fn parse_hf_uri(uri: &str) -> (String, Option<String>) {
+    if let Some(stripped) = uri.strip_prefix("hf://datasets/")
+        && let Some((repo_and_rev, rel_path)) = stripped.split_once('/')
+    {
+        if let Some((org_repo, rest)) = stripped.split_once('@')
+            && let Some((rev, file_path)) = rest.split_once('/')
+        {
+            let url = format!("https://huggingface.co/datasets/{org_repo}/resolve/{rev}/{file_path}");
+            return (file_path.to_string(), Some(url));
+        }
+        let _ = repo_and_rev;
+        return (rel_path.to_string(), None);
+    }
+    (uri.to_string(), None)
+}
+
+fn fetch_or_load_image(
+    images_dir: &Path,
+    hf_path: &str,
+    fetch_missing: bool,
+) -> Result<Vec<u8>> {
+    let (clean_rel, url_opt) = parse_hf_uri(hf_path);
+    let local_path = images_dir.join(&clean_rel);
+
+    if local_path.exists() {
+        return fs::read(&local_path)
+            .with_context(|| format!("Failed reading cached image {:?}", local_path));
+    }
+
+    if !fetch_missing {
+        anyhow::bail!("Image not found locally at {:?}", local_path);
+    }
+
+    let url = url_opt
+        .with_context(|| format!("Cannot derive Hugging Face HTTPS URL from path: {hf_path}"))?;
+
+    if let Some(parent) = local_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut resp = ureq::get(&url)
+        .call()
+        .with_context(|| format!("Failed GET {url}"))?;
+    let mut bytes = Vec::new();
+    resp.body_mut().as_reader().read_to_end(&mut bytes)?;
+    fs::write(&local_path, &bytes)?;
+    Ok(bytes)
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let mode = parse_crop_mode(&args.crop_method);
@@ -104,10 +170,8 @@ fn main() -> Result<()> {
         anyhow::bail!("No .parquet shards found in {:?}", args.input_dir);
     }
 
-    let mut all_samples: Vec<BoardSample> = Vec::new();
+    let mut strata: HashMap<(String, String), Vec<PendingSample>> = HashMap::new();
     let mut rows_seen = 0usize;
-    let mut missing_bytes = 0usize;
-    let mut first_path: Option<String> = None;
 
     for pq_path in &parquet_files {
         let file = File::open(pq_path)?;
@@ -131,28 +195,13 @@ fn main() -> Result<()> {
 
             for row in 0..batch.num_rows() {
                 rows_seen += 1;
-                let (bytes_opt, path_opt) = img_idx
+                let (embedded_bytes, hf_path) = img_idx
                     .map(|i| get_image_bytes_and_path(batch.column(i).as_ref(), row))
                     .unwrap_or((None, None));
 
-                if first_path.is_none() {
-                    first_path = path_opt.clone();
-                }
-
-                let raw_img = if let Some(b) = bytes_opt {
-                    b
-                } else if let Some(rel_path) = path_opt.as_deref() {
-                    let candidate = args.images_dir.join(rel_path);
-                    if let Ok(b) = fs::read(&candidate) {
-                        b
-                    } else {
-                        missing_bytes += 1;
-                        continue;
-                    }
-                } else {
-                    missing_bytes += 1;
+                if embedded_bytes.is_none() && hf_path.is_none() {
                     continue;
-                };
+                }
 
                 let id = id_idx
                     .and_then(|i| get_string(batch.column(i).as_ref(), row))
@@ -197,39 +246,61 @@ fn main() -> Result<()> {
                     extras.join(" ")
                 );
 
-                all_samples.push(BoardSample {
-                    id,
-                    scheme,
-                    lang,
-                    crop_method: args.crop_method.clone(),
-                    image_bytes: raw_img,
-                    gt_full_text,
-                    gt_header_text,
-                    gt_body_text,
-                });
+                strata
+                    .entry((scheme.clone(), lang.clone()))
+                    .or_default()
+                    .push(PendingSample {
+                        id,
+                        scheme,
+                        lang,
+                        gt_full_text,
+                        gt_header_text,
+                        gt_body_text,
+                        embedded_bytes,
+                        hf_path,
+                    });
             }
         }
     }
 
-    println!(
-        "Scanned {rows_seen} rows | missing image bytes: {missing_bytes} | first image.path: {:?}",
-        first_path
-    );
-
-    let mut strata: HashMap<(String, String), Vec<BoardSample>> = HashMap::new();
-    for s in all_samples {
-        strata.entry((s.scheme.clone(), s.lang.clone())).or_default().push(s);
-    }
+    println!("Scanned {rows_seen} rows across {} parquet shard(s)", parquet_files.len());
 
     let mut selected: Vec<BoardSample> = Vec::new();
+    let mut fetch_errors = 0usize;
+
     for ((scheme, lang), mut group) in strata {
         let keep = ((group.len() as f64) * args.sample_ratio).round().max(1.0) as usize;
         let keep = keep.min(group.len());
         group.truncate(keep);
-        println!("Stratum ({scheme}, {lang}): keeping {keep} boards");
-        for mut sample in group {
-            sample.image_bytes = crop_board_bytes(&sample.image_bytes, mode)?;
-            selected.push(sample);
+        println!("Stratum ({scheme}, {lang}): fetching & packing {keep} boards");
+
+        for sample in group {
+            let raw_img = match sample.embedded_bytes {
+                Some(b) => b,
+                None => match sample.hf_path.as_deref() {
+                    Some(p) => match fetch_or_load_image(&args.images_dir, p, args.fetch_missing) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            eprintln!("  [skip] {}: {e}", sample.id);
+                            fetch_errors += 1;
+                            continue;
+                        }
+                    },
+                    None => continue,
+                },
+            };
+
+            let cropped = crop_board_bytes(&raw_img, mode)?;
+            selected.push(BoardSample {
+                id: sample.id,
+                scheme: sample.scheme,
+                lang: sample.lang,
+                crop_method: args.crop_method.clone(),
+                image_bytes: cropped,
+                gt_full_text: sample.gt_full_text,
+                gt_header_text: sample.gt_header_text,
+                gt_body_text: sample.gt_body_text,
+            });
         }
     }
 
@@ -244,9 +315,10 @@ fn main() -> Result<()> {
     let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&dataset)?;
     fs::write(&args.output, &bytes)?;
     println!(
-        "Packed {} boards ({:.2} MB) into {:?}",
+        "Packed {} boards ({:.2} MB, {} fetch errors) into {:?}",
         dataset.samples.len(),
         bytes.len() as f64 / (1024.0 * 1024.0),
+        fetch_errors,
         args.output
     );
     Ok(())

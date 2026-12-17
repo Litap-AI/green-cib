@@ -19,3 +19,4 @@ triple_accel.workspace = true
 regex.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+ureq = "3.6.0"
