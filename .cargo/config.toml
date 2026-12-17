@@ -1,0 +1,5 @@
+[target.aarch64-apple-darwin]
+rustflags = [
+    "-C", "link-arg=-lclang_rt.osx",
+    "-C", "link-arg=-L/Library/Developer/CommandLineTools/usr/lib/clang/21/lib/darwin",
+]

@@ -40,3 +40,7 @@ clap = { version = "4.5", features = ["derive"] }
 lto = "thin"
 codegen-units = 1
 opt-level = 3
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
