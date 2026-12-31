@@ -2,12 +2,88 @@ use crate::OcrEngine;
 use anyhow::{Context, Result};
 use std::path::Path;
 
+#[cfg(feature = "onnx")]
+use std::fs;
+
+#[cfg(feature = "onnx")]
+pub struct CtcVocab {
+    tokens: Vec<String>,
+    blank_id: usize,
+}
+
+#[cfg(feature = "onnx")]
+impl CtcVocab {
+    pub fn from_file(path: &Path, blank_at_start: bool) -> Result<Self> {
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read CTC vocab file at {:?}", path))?;
+
+        let mut tokens: Vec<String> = content
+            .lines()
+            .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+            .collect();
+
+        let blank_id = if blank_at_start {
+            if tokens.first().map(|s| s.as_str()) != Some("<blank>")
+                && tokens.first().map(|s| s.as_str()) != Some("")
+            {
+                tokens.insert(0, String::new());
+            }
+            0
+        } else {
+            if tokens.last().map(|s| s.as_str()) != Some("<blank>") {
+                tokens.push(String::new());
+            }
+            tokens.len() - 1
+        };
+
+        Ok(Self { tokens, blank_id })
+    }
+
+    pub fn decode_greedy(&self, logits: &[f32], num_classes: usize) -> String {
+        if num_classes == 0 || logits.is_empty() {
+            return String::new();
+        }
+
+        let time_steps = logits.len() / num_classes;
+        let mut out = String::with_capacity(time_steps);
+        let mut prev_id: Option<usize> = None;
+
+        for t in 0..time_steps {
+            let offset = t * num_classes;
+            let frame = &logits[offset..offset + num_classes];
+
+            let mut best_id = 0usize;
+            let mut best_val = f32::NEG_INFINITY;
+            for (c, &val) in frame.iter().enumerate() {
+                if val > best_val {
+                    best_val = val;
+                    best_id = c;
+                }
+            }
+
+            if best_id != self.blank_id && Some(best_id) != prev_id {
+                if let Some(tok) = self.tokens.get(best_id) {
+                    if !tok.is_empty() && tok != "<unk>" && tok != "<blank>" {
+                        out.push_str(tok);
+                    }
+                }
+            }
+
+            prev_id = Some(best_id);
+        }
+
+        out.trim().to_string()
+    }
+}
+
 pub struct OnnxOcrRunner {
     model_name: String,
     input_w: u32,
     input_h: u32,
     #[cfg(feature = "onnx")]
     session: ort::session::Session,
+    #[cfg(feature = "onnx")]
+    vocab: Option<CtcVocab>,
 }
 
 impl OnnxOcrRunner {
@@ -23,6 +99,15 @@ impl OnnxOcrRunner {
                 .with_context(|| format!("Failed to load ONNX weights from {:?}", weights_path))?
         };
 
+        #[cfg(feature = "onnx")]
+        let vocab = {
+            let vocab_path = weights_path.parent().map(|p| p.join("vocab.txt"));
+            match vocab_path {
+                Some(vp) if vp.exists() => Some(CtcVocab::from_file(&vp, true)?),
+                _ => None,
+            }
+        };
+
         #[cfg(not(feature = "onnx"))]
         let _ = weights_path;
 
@@ -32,6 +117,8 @@ impl OnnxOcrRunner {
             input_h,
             #[cfg(feature = "onnx")]
             session,
+            #[cfg(feature = "onnx")]
+            vocab,
         })
     }
 
@@ -56,9 +143,15 @@ impl OnnxOcrRunner {
 
         let input_tensor = Tensor::from_array(([1usize, 3, h, w], input_data))?;
         let outputs = self.session.run(ort::inputs![input_tensor])?;
-        let (_shape, logits) = outputs[0].try_extract_tensor::<f32>()?;
+        let (shape, logits) = outputs[0].try_extract_tensor::<f32>()?;
+        let num_classes = *shape.last().unwrap_or(&0) as usize;
 
-        Ok(decode_ctc_greedy(logits))
+        let text = match &self.vocab {
+            Some(vocab) if num_classes > 0 => vocab.decode_greedy(logits, num_classes),
+            _ => String::new(),
+        };
+
+        Ok(text)
     }
 }
 
@@ -82,10 +175,4 @@ impl OcrEngine for OnnxOcrRunner {
             Ok(String::new())
         }
     }
-}
-
-#[cfg(feature = "onnx")]
-fn decode_ctc_greedy(_logits: &[f32]) -> String {
-    // Replace with your model's alphabet/vocab index-to-char lookup and blank-deduplication
-    String::new()
 }
