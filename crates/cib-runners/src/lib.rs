@@ -1,3 +1,4 @@
+pub mod onnx;
 pub mod vlm;
 
 use anyhow::{Context, Result};

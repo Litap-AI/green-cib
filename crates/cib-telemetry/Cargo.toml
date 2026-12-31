@@ -8,3 +8,6 @@ cib-schema = { path = "../cib-schema" }
 sysinfo.workspace = true
 anyhow.workspace = true
 regex.workspace = true
+
+[lints]
+workspace = true
