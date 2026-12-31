@@ -20,8 +20,42 @@ pub trait OcrEngine: Send + Sync {
 /// Factory to instantiate any supported OCR or GGUF VLM runner by name.
 pub fn build_engine(model_name: &str, weights_dir: &Path) -> Result<Box<dyn OcrEngine>> {
     match model_name {
-        "indra_ocr" | "indra" => Ok(Box::new(IndraOcrRunner::new(weights_dir.join("indra_ocr"))?)),
-        "doctr" | "doctr_1_1" => Ok(Box::new(DocTrRunner::new(weights_dir.join("doctr"))?)),
+        "indra_ocr" => {
+    let model_path = weights_dir.join("indra_ocr").join("model.onnx");
+    if model_path.exists() {
+        // Adjust (width, height) to match your Indra OCR ONNX export
+        Ok(Box::new(onnx::OnnxOcrRunner::new(
+            "indra_ocr",
+            &model_path,
+            320,
+            48,
+        )?))
+    } else {
+        eprintln!(
+            "[indra_ocr] Weights not found at {:?} (running decode-only stub until placed)",
+            model_path
+        );
+        Ok(Box::new(IndraOcrRunner::new(weights_dir.join("indra_ocr"))?))
+    }
+}
+"doctr" => {
+    let model_path = weights_dir.join("doctr").join("master_rec.onnx");
+    if model_path.exists() {
+        // DocTR recognition default input size is typically 128x32
+        Ok(Box::new(onnx::OnnxOcrRunner::new(
+            "doctr",
+            &model_path,
+            128,
+            32,
+        )?))
+    } else {
+        eprintln!(
+            "[doctr] Weights not found at {:?} (running decode-only stub until placed)",
+            model_path
+        );
+        Ok(Box::new(DocTrRunner::new(weights_dir.join("doctr"))?))
+    }
+}
         "trocr" => Ok(Box::new(TrOcrRunner::new(weights_dir.join("trocr"))?)),
         "ovis_ocr2" | "ovis" => Ok(Box::new(GgufVlmRunner::new(
             weights_dir.to_path_buf(),
